@@ -12,15 +12,6 @@ import javafx.scene.transform.Translate;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * Freehand shape tool: click points on the ground plane to trace a polygon footprint, then
- * extrude it into a solid of the given height. The result is a brand new {@link EditableMesh}
- * -- fully sculptable and paintable afterward, same as the starting sphere.
- *
- * UV mapping is a single planar (x,z) projection shared by both caps and the walls. That's a
- * deliberate simplification: professional-grade unwrapping is a whole project on its own, and a
- * planar projection is enough to paint and eyeball-texture a freehand shape.
- */
 public class DrawExtrudeTool {
 
     private final List<Vec3> points = new ArrayList<>();
@@ -44,6 +35,7 @@ public class DrawExtrudeTool {
 
     private void refreshPreview() {
         previewGroup.getChildren().clear();
+        previewGroup.setTranslateY(-0.03);
         for (Vec3 p : points) {
             Sphere s = new Sphere(0.06);
             s.setMaterial(PREVIEW_MATERIAL);
@@ -56,7 +48,6 @@ public class DrawExtrudeTool {
             previewGroup.getChildren().add(segment(points.get(i), points.get(i + 1)));
         }
         if (points.size() > 2) {
-            // faint closing edge so it's clear where "finish" will seal the loop
             previewGroup.getChildren().add(segment(points.get(points.size() - 1), points.get(0)));
         }
     }
@@ -86,7 +77,6 @@ public class DrawExtrudeTool {
 
     private static double clamp(double v, double lo, double hi) { return Math.max(lo, Math.min(hi, v)); }
 
-    /** Builds the extruded solid and clears the in-progress drawing. Returns null if too few points. */
     public EditableMesh finishAndExtrude(double height, int textureSize) {
         int n = points.size();
         if (n < 3) return null;
@@ -110,25 +100,24 @@ public class DrawExtrudeTool {
             uvs.add(new double[]{(p.x - minX) / spanX, (p.z - minZ) / spanZ});
         }
         for (Vec3 p : points) {
-            positions.add(new Vec3(p.x, height, p.z));
+            positions.add(new Vec3(p.x, -height, p.z));
             uvs.add(new double[]{(p.x - minX) / spanX, (p.z - minZ) / spanZ});
         }
 
         List<int[]> faces = new ArrayList<>();
-        for (int[] t : capTris) faces.add(new int[]{t[0], t[1], t[2]});             // bottom cap
-        for (int[] t : capTris) faces.add(new int[]{n + t[0], n + t[1], n + t[2]}); // top cap
+        for (int[] t : capTris) faces.add(new int[]{t[0], t[1], t[2]});
+        for (int[] t : capTris) faces.add(new int[]{n + t[0], n + t[1], n + t[2]});
         for (int i = 0; i < n; i++) {
             int i2 = (i + 1) % n;
             faces.add(new int[]{i, i2, n + i2});
             faces.add(new int[]{i, n + i2, n + i});
         }
 
-        // Force every face normal to point away from the solid's centroid, regardless of
-        // whichever winding the triangulator/wall-building happened to produce.
         Vec3 centroid = new Vec3(0, 0, 0);
         for (Vec3 p : positions) centroid.addInPlace(p);
         centroid = centroid.scale(1.0 / positions.size());
 
+        // Flip faces to make every normal point away from the centroid
         for (int[] f : faces) {
             Vec3 a = positions.get(f[0]), b = positions.get(f[1]), c = positions.get(f[2]);
             Vec3 normal = b.sub(a).cross(c.sub(a));
@@ -138,10 +127,7 @@ public class DrawExtrudeTool {
             }
         }
 
-        // Extrusion starts out low-poly (flat caps + flat wall quads) -- subdivide so there's
-        // enough vertex density for sculpt brushes to deform it smoothly afterward. Winding is
-        // preserved by subdivision (each sub-triangle keeps its parent's orientation), so the
-        // outward-normal fix-up above still holds after this.
+        // Subdivide to give the sculpt brush enough vertices to deform
         MeshSubdivider.Result subdivided = MeshSubdivider.subdivide(positions, uvs, faces, 3);
 
         cancel();

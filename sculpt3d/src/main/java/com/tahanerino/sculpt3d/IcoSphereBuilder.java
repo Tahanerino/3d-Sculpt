@@ -5,15 +5,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-/**
- * Builds a subdivided icosahedron (an "icosphere"). This is a much better base mesh for
- * sculpting than a UV sphere: triangles stay roughly equal-sized everywhere, including at the
- * poles, so brush strokes feel consistent no matter where you sculpt.
- *
- * UVs are a simple spherical (lat/long) unwrap. That means there's a visible seam where
- * longitude wraps from 2*pi back to 0 and pinching at the poles -- fine for a paint-brush
- * prototype, just don't expect a print-perfect texture unwrap.
- */
 public class IcoSphereBuilder {
 
     public static EditableMesh build(double radius, int subdivisions, int textureSize) {
@@ -53,7 +44,6 @@ public class IcoSphereBuilder {
             tris = next;
         }
 
-        // scale to requested radius
         List<Vec3> positions = new ArrayList<>(verts.size());
         List<double[]> uvs = new ArrayList<>(verts.size());
         for (Vec3 v : verts) {
@@ -75,6 +65,7 @@ public class IcoSphereBuilder {
 
         Vec3 a = verts.get(i1);
         Vec3 b = verts.get(i2);
+        // Project the midpoint back onto the unit sphere
         Vec3 mid = new Vec3((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2).normalized();
         verts.add(mid);
         int idx = verts.size() - 1;

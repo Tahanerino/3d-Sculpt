@@ -5,17 +5,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-/**
- * Generic linear (non-smoothing) triangle subdivision: every triangle becomes 4 by inserting
- * edge midpoints, shared edges reuse the same new vertex via a cache so the mesh stays watertight.
- * Positions and UVs are both linearly interpolated.
- *
- * This does NOT round or smooth the shape (a flat wall stays flat) -- it only adds vertex
- * density, which is what sculpt brushes need to deform a surface smoothly instead of tenting
- * between a handful of widely-spaced points. {@link IcoSphereBuilder} does its own version of
- * this because it additionally re-projects new vertices onto a sphere; this class is for
- * everything else (freehand-extruded shapes, in particular).
- */
 public class MeshSubdivider {
 
     public static class Result {
@@ -31,6 +20,7 @@ public class MeshSubdivider {
         List<int[]> tris = new ArrayList<>(faces);
 
         for (int level = 0; level < levels; level++) {
+            // Share edge midpoints through the cache to keep the mesh watertight
             Map<Long, Integer> midpointCache = new HashMap<>();
             List<int[]> next = new ArrayList<>(tris.size() * 4);
             for (int[] f : tris) {

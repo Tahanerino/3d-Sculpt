@@ -1,7 +1,5 @@
 package com.tahanerino.sculpt3d;
 
-/** Minimal mutable 3D vector. Nothing fancy on purpose -- this whole project favors
- *  readability over micro-optimization since it's a learning/prototype sculpting tool. */
 public class Vec3 {
     public double x, y, z;
 

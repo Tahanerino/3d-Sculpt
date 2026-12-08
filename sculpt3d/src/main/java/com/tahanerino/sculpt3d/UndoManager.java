@@ -3,11 +3,6 @@ package com.tahanerino.sculpt3d;
 import java.util.ArrayDeque;
 import java.util.Deque;
 
-/**
- * Simple action-stack undo/redo. Each user-visible edit (a sculpt stroke, a paint stroke, a
- * fill, a transform drag, adding a new object) is recorded as one {@link Action} with its own
- * undo()/redo() logic; App builds these from before/after snapshots taken on EditableMesh.
- */
 public class UndoManager {
 
     public interface Action {

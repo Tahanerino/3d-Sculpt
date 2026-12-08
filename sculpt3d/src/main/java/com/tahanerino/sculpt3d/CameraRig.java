@@ -5,13 +5,6 @@ import javafx.scene.PerspectiveCamera;
 import javafx.scene.transform.Rotate;
 import javafx.scene.transform.Translate;
 
-/**
- * Simple orbit/pan/zoom rig, deliberately kept off the left mouse button since that's reserved
- * for tools. Controls (wired up in App):
- *   right-drag    -> orbit
- *   shift+right-drag (or middle-drag) -> pan
- *   scroll        -> zoom (dolly)
- */
 public class CameraRig {
 
     public final PerspectiveCamera camera = new PerspectiveCamera(true);
@@ -46,11 +39,23 @@ public class CameraRig {
         pan.setY(pan.getY() - dyPixels * speed);
     }
 
-    /** notches > 0 zooms IN (camera moves closer), notches < 0 zooms OUT. Percentage-based step,
-     *  so it feels consistent whether you're up close or far away. */
+    // Zoom by a percentage of the distance to get the same feel near and far
     public void zoom(double notches) {
         double z = distance.getZ() + notches * -distance.getZ() * 0.12;
         distance.setZ(clamp(z, -200, -1.0));
+    }
+
+    public void setView(double azimuthDegrees, double elevationDegrees) {
+        azimuth.setAngle(azimuthDegrees);
+        elevation.setAngle(clamp(elevationDegrees, -89, 89));
+    }
+
+    public void frame(Vec3 centre, double radius) {
+        pan.setX(centre.x);
+        pan.setY(centre.y);
+        pan.setZ(centre.z);
+        double fit = radius / Math.tan(Math.toRadians(camera.getFieldOfView() / 2)) * 1.3;
+        distance.setZ(-clamp(fit, 2, 200));
     }
 
     private static double clamp(double v, double lo, double hi) { return Math.max(lo, Math.min(hi, v)); }

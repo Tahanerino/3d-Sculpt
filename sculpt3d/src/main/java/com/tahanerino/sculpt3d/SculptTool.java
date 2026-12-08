@@ -2,119 +2,150 @@ package com.tahanerino.sculpt3d;
 
 import java.util.List;
 
-/**
- * Push/Pull/Smooth sculpting.
- *
- * The previous version displaced every vertex along *its own* per-vertex normal, recomputed from
- * live (already-moving) geometry on every single dab. That's an unstable feedback loop: as soon
- * as the surface gets slightly uneven, neighboring vertices' normals start pointing in
- * increasingly different directions, so each dab pushes them further apart instead of together --
- * a few dozen dabs (one stroke, post-interpolation) and the surface turns into spiky noise.
- *
- * This version fixes that two ways:
- *   1. Every dab computes ONE brush direction (the average normal of the patch under the brush,
- *      taken from a snapshot of the geometry as it was before this dab) and moves every affected
- *      vertex along THAT shared direction, scaled only by per-vertex falloff. The whole patch
- *      moves together as a coherent bump/dent instead of each point drifting on its own.
- *   2. A small Laplacian "relax" term is blended in on every push/pull dab, nudging each touched
- *      vertex back toward the average of its neighbors. This is what actually keeps a recognizable
- *      shape under repeated sculpting instead of accumulating jitter -- same idea as the
- *      "shape preservation" / auto-smooth option in real sculpting tools.
- */
 public class SculptTool {
 
     public enum Mode { PUSH, PULL, SMOOTH }
 
+    private static final int MAX_DABS_PER_STROKE = 200;
+
     public double radius = 1.2;
     public double strength = 0.35;
-    /** 0 = pure displacement (can get noisy over many strokes), 1 = mostly relax/no sculpting.
-     *  Blended in on every push/pull dab; keeps the surface coherent instead of spiky. */
     public double shapePreservation = 0.35;
     public Mode mode = Mode.PULL;
 
-    /** One brush dab, centered at a world-space point (typically the mouse's pick point). */
+    private int[] candidates = new int[0];
+    private int[] affected = new int[0];
+    private double[] weights = new double[0];
+    private double[] newPositions = new double[0];
+    private final double[] normal = new double[3];
+
     public void apply(EditableMesh mesh, Vec3 center) {
-        dab(mesh, center);
-        mesh.pushPositionsToGpuBuffer();
+        applyStroke(mesh, center, center);
     }
 
-    /**
-     * A whole stroke between two points, sampled densely enough that fast mouse movement doesn't
-     * leave gaps between drag events. Each sub-step is its own independent dab (fresh snapshot,
-     * fresh brush direction), which is what keeps a fast stroke from being any less stable than a
-     * slow one.
-     */
     public void applyStroke(EditableMesh mesh, Vec3 from, Vec3 to) {
         double dist = from.distance(to);
         double step = Math.max(radius * 0.35, 0.02);
-        int steps = Math.max(1, (int) Math.ceil(dist / step));
+        int steps = Math.min(MAX_DABS_PER_STROKE, Math.max(1, (int) Math.ceil(dist / step)));
+
+        int candidateCount = gatherCandidates(mesh, from, to);
+        if (candidateCount == 0) return;
+
         for (int s = 1; s <= steps; s++) {
             double t = (double) s / steps;
-            Vec3 p = from.add(to.sub(from).scale(t));
-            dab(mesh, p);
+            double cx = from.x + (to.x - from.x) * t;
+            double cy = from.y + (to.y - from.y) * t;
+            double cz = from.z + (to.z - from.z) * t;
+            dab(mesh, cx, cy, cz, candidateCount);
         }
-        mesh.pushPositionsToGpuBuffer();
     }
 
-    private void dab(EditableMesh mesh, Vec3 center) {
+    private void ensureCapacity(int n) {
+        if (candidates.length < n) {
+            candidates = new int[n];
+            affected = new int[n];
+            weights = new double[n];
+            newPositions = new double[n * 3];
+        }
+    }
+
+    // Keep only vertices within one radius of the stroke segment
+    private int gatherCandidates(EditableMesh mesh, Vec3 a, Vec3 b) {
         int n = mesh.vertexCount();
-        Vec3[] snapshot = mesh.snapshotPositions(); // fixed reference state for this dab only
-
-        Vec3 brushNormal = (mode == Mode.PUSH || mode == Mode.PULL)
-                ? averageNormalNear(mesh, snapshot, center)
-                : null;
-
-        for (int i = 0; i < n; i++) {
-            double dist = snapshot[i].distance(center);
-            if (dist > radius) continue;
-            double t = 1.0 - (dist / radius);
-            double falloff = t * t * t * (t * (t * 6 - 15) + 10); // smootherstep -- soft brush edge
-            Vec3 p = mesh.positions.get(i);
-
-            switch (mode) {
-                case PUSH -> p.addInPlace(brushNormal.scale(-strength * falloff));
-                case PULL -> p.addInPlace(brushNormal.scale(strength * falloff));
-                case SMOOTH -> {
-                    List<Integer> nbrs = mesh.neighborsOf(i);
-                    if (nbrs.isEmpty()) continue;
-                    Vec3 avg = neighborAverage(nbrs, snapshot);
-                    p.addInPlace(avg.sub(snapshot[i]).scale(falloff * 0.5));
-                }
-            }
-
-            if (mode != Mode.SMOOTH && shapePreservation > 0) {
-                List<Integer> nbrs = mesh.neighborsOf(i);
-                if (!nbrs.isEmpty()) {
-                    Vec3 avg = neighborAverage(nbrs, snapshot);
-                    Vec3 towardAvg = avg.sub(snapshot[i]);
-                    p.addInPlace(towardAvg.scale(falloff * shapePreservation * 0.5));
-                }
-            }
-        }
-    }
-
-    private Vec3 neighborAverage(List<Integer> nbrs, Vec3[] snapshot) {
-        Vec3 avg = new Vec3(0, 0, 0);
-        for (int ni : nbrs) avg.addInPlace(snapshot[ni]);
-        return avg.scale(1.0 / nbrs.size());
-    }
-
-    /** Average vertex normal of every vertex under the brush, from a fixed snapshot. This is the
-     *  single direction the whole dab pushes/pulls along -- see class docs for why. */
-    private Vec3 averageNormalNear(EditableMesh mesh, Vec3[] snapshot, Vec3 center) {
-        Vec3 sum = new Vec3(0, 0, 0);
+        ensureCapacity(n);
+        List<Vec3> pos = mesh.positions;
+        double abx = b.x - a.x, aby = b.y - a.y, abz = b.z - a.z;
+        double len2 = abx * abx + aby * aby + abz * abz;
+        double r2 = radius * radius;
         int count = 0;
-        int nearest = -1;
-        double nearestDist = Double.MAX_VALUE;
-        for (int i = 0; i < snapshot.length; i++) {
-            double d = snapshot[i].distance(center);
-            if (d < nearestDist) { nearestDist = d; nearest = i; }
-            if (d <= radius) {
-                sum.addInPlace(mesh.vertexNormalFromSnapshot(i, snapshot));
-                count++;
+        for (int i = 0; i < n; i++) {
+            Vec3 p = pos.get(i);
+            double apx = p.x - a.x, apy = p.y - a.y, apz = p.z - a.z;
+            double t = 0;
+            if (len2 > 0) t = Math.max(0, Math.min(1, (apx * abx + apy * aby + apz * abz) / len2));
+            double dx = apx - t * abx, dy = apy - t * aby, dz = apz - t * abz;
+            if (dx * dx + dy * dy + dz * dz <= r2) candidates[count++] = i;
+        }
+        return count;
+    }
+
+    private void dab(EditableMesh mesh, double cx, double cy, double cz, int candidateCount) {
+        List<Vec3> pos = mesh.positions;
+        double r2 = radius * radius;
+
+        int count = 0;
+        for (int k = 0; k < candidateCount; k++) {
+            int i = candidates[k];
+            Vec3 p = pos.get(i);
+            double dx = p.x - cx, dy = p.y - cy, dz = p.z - cz;
+            double d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 > r2) continue;
+            double t = 1.0 - Math.sqrt(d2) / radius;
+            affected[count] = i;
+            weights[count] = t * t * t * (t * (t * 6 - 15) + 10);
+            count++;
+        }
+        if (count == 0) return;
+
+        double nx = 0, ny = 0, nz = 0;
+        if (mode != Mode.SMOOTH) {
+            for (int k = 0; k < count; k++) {
+                mesh.vertexNormal(affected[k], normal);
+                nx += normal[0];
+                ny += normal[1];
+                nz += normal[2];
+            }
+            double len = Math.sqrt(nx * nx + ny * ny + nz * nz);
+            if (len < 1e-9) {
+                nx = 0; ny = 1; nz = 0;
+            } else {
+                nx /= len; ny /= len; nz /= len;
             }
         }
-        if (count == 0) return mesh.vertexNormalFromSnapshot(nearest, snapshot);
-        return sum.normalized();
+
+        double push = mode == Mode.PUSH ? -strength : strength;
+        double relaxFactor = mode == Mode.SMOOTH ? 0.5 : shapePreservation * 0.5;
+
+        for (int k = 0; k < count; k++) {
+            int i = affected[k];
+            double w = weights[k];
+            Vec3 p = pos.get(i);
+            double x = p.x, y = p.y, z = p.z;
+
+            if (mode != Mode.SMOOTH) {
+                x += nx * push * w;
+                y += ny * push * w;
+                z += nz * push * w;
+            }
+
+            int[] nbrs = mesh.neighborsOf(i);
+            if (nbrs.length > 0 && relaxFactor > 0) {
+                double ax = 0, ay = 0, az = 0;
+                for (int j : nbrs) {
+                    Vec3 q = pos.get(j);
+                    ax += q.x;
+                    ay += q.y;
+                    az += q.z;
+                }
+                ax /= nbrs.length;
+                ay /= nbrs.length;
+                az /= nbrs.length;
+                double relax = w * relaxFactor;
+                x += (ax - p.x) * relax;
+                y += (ay - p.y) * relax;
+                z += (az - p.z) * relax;
+            }
+
+            newPositions[k * 3] = x;
+            newPositions[k * 3 + 1] = y;
+            newPositions[k * 3 + 2] = z;
+        }
+
+        // Write after computing every new position, to read neighbours at pre-dab values
+        for (int k = 0; k < count; k++) {
+            int i = affected[k];
+            pos.get(i).set(newPositions[k * 3], newPositions[k * 3 + 1], newPositions[k * 3 + 2]);
+            mesh.markMoved(i);
+        }
     }
 }
